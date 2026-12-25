@@ -61,6 +61,7 @@ test("password registration, verification, reset, session invalidation, and rate
 
   const server = app.listen(0);
   let email = "";
+  let userId = "";
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("listening", resolve);
@@ -94,6 +95,22 @@ test("password registration, verification, reset, session invalidation, and rate
     const oldSession = login.headers.get("set-cookie")?.split(";")[0];
     assert.ok(oldSession);
     assert.equal((await request("/me", "GET", undefined, oldSession)).status, 200);
+    userId = (await database.user.findUniqueOrThrow({ where: { email } })).id;
+    const listedSessions = await request("/sessions", "GET", undefined, oldSession);
+    assert.equal(listedSessions.status, 200);
+    assert.equal((await listedSessions.json() as { sessions: { current: boolean }[] }).sessions[0].current, true);
+
+    const profile = await request("/me", "PATCH", { name: "Updated Reporter", bio: "Reporting on public records." }, oldSession);
+    assert.equal(profile.status, 200);
+    assert.deepEqual((await profile.json() as { user: { name: string; bio: string } }).user, {
+      id: userId,
+      email,
+      name: "Updated Reporter",
+      username: credentials.username,
+      avatarUrl: null,
+      bio: "Reporting on public records.",
+      linkedAccounts: { google: false, password: true }
+    });
 
     const missingAccountReset = await request("/request-password-reset", "POST", { email: `missing-${randomUUID()}@example.invalid` });
     const existingAccountReset = await request("/request-password-reset", "POST", { email });
@@ -108,7 +125,26 @@ test("password registration, verification, reset, session invalidation, and rate
     assert.equal((await request("/reset-password", "POST", { token: sentTokens.reset[0], password: "Reused-token-password-789" })).status, 400);
     assert.equal((await request("/me", "GET", undefined, oldSession)).status, 401);
     assert.equal((await request("/login", "POST", { email, password: credentials.password })).status, 401);
-    assert.equal((await request("/login", "POST", { email, password: newPassword })).status, 200);
+    const replacementLogin = await request("/login", "POST", { email, password: newPassword });
+    assert.equal(replacementLogin.status, 200);
+    const replacementSession = replacementLogin.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(replacementSession);
+    const sessionsAfterReset = await request("/sessions", "GET", undefined, replacementSession);
+    assert.equal((await sessionsAfterReset.json() as { sessions: { current: boolean }[] }).sessions.length, 1);
+
+    const logout = await request("/logout", "POST", undefined, replacementSession);
+    assert.equal(logout.status, 204);
+    assert.equal((await request("/me", "GET", undefined, replacementSession)).status, 401);
+
+    const secondLogin = await request("/login", "POST", { email, password: newPassword });
+    const secondSession = secondLogin.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(secondSession);
+    assert.equal((await request("/logout-all", "POST", undefined, secondSession)).status, 204);
+    assert.equal((await request("/me", "GET", undefined, secondSession)).status, 401);
+
+    const deletionLogin = await request("/login", "POST", { email, password: newPassword });
+    const deletionSession = deletionLogin.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(deletionSession);
 
     const expiredVerification = createAuthToken(new Date(Date.now() - 60 * 60 * 1000));
     await database.verificationToken.create({
@@ -129,8 +165,16 @@ test("password registration, verification, reset, session invalidation, and rate
 
     const storedToken = await database.passwordResetToken.findUnique({ where: { tokenHash: hashAuthToken(sentTokens.reset[0]) } });
     assert.ok(storedToken?.usedAt);
+    const deletion = await request("/account", "DELETE", undefined, deletionSession);
+    assert.equal(deletion.status, 204);
+    const deletedUser = await database.user.findUniqueOrThrow({ where: { id: userId } });
+    assert.equal(deletedUser.name, "Former FIELDNOTES contributor");
+    assert.equal(deletedUser.bio, "");
+    assert.equal(deletedUser.passwordHash, null);
+    assert.ok(deletedUser.deletedAt);
   } finally {
-    if (email) await database.user.deleteMany({ where: { email } });
+    if (userId) await database.user.deleteMany({ where: { id: userId } });
+    else if (email) await database.user.deleteMany({ where: { email } });
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await database.$disconnect();
   }

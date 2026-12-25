@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArticleList } from "@/components/article-list";
 import { PublicationList } from "@/components/publication-list";
+import { TopicsDirectory } from "@/components/topics-directory";
 
 export default function HomePage() {
   return (
@@ -55,11 +56,8 @@ export default function HomePage() {
       </section>
       <section className="home-topics-section">
         <div><span className="eyebrow"><span className="eyebrow-line" /> FOLLOW A QUESTION</span><h2>Explore by topic.</h2></div>
-        <div className="home-topic-links">
-          <p>Topic archives reflect tags chosen for published stories; they are never empty placeholders.</p>
-          <Link href="/topics">Browse published topics <span aria-hidden="true">↗</span></Link>
-          <Link className="all-topics-link" href="/sections">Browse editorial sections <span aria-hidden="true">↗</span></Link>
-        </div>
+        <div className="home-topic-links"><Link href="/topics">Browse all topics <span aria-hidden="true">↗</span></Link><Link className="all-topics-link" href="/sections">Browse editorial sections <span aria-hidden="true">↗</span></Link></div>
+        <TopicsDirectory />
       </section>
       <section className="manifesto">
         <span className="eyebrow eyebrow-light"><span className="eyebrow-line" /> OUR POINT OF VIEW</span>

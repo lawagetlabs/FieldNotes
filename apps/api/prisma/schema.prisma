@@ -78,13 +78,16 @@ model User {
   email          String              @unique
   username       String              @unique
   name           String
+  bio            String              @default("")
   passwordHash   String?
   googleSubject  String?             @unique
   avatarUrl      String?
   emailVerified  Boolean             @default(false)
   sessionVersion Int                 @default(0)
+  deletedAt      DateTime?
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
+  sessions       UserSession[]
   verificationTokens VerificationToken[]
   passwordResetTokens PasswordResetToken[]
   publications   PublicationMember[]
@@ -99,6 +102,19 @@ model User {
   comments       ReviewComment[]     @relation("CommentAuthor")
   corrections    Correction[]        @relation("CorrectionAuthor")
   uploads        SourceFile[]        @relation("FileUploader")
+}
+
+model UserSession {
+  id         String    @id @default(uuid()) @db.Uuid
+  tokenId    String    @unique
+  userId     String    @db.Uuid
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt, expiresAt])
 }
 
 model VerificationToken {

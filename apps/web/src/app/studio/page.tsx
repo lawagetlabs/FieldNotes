@@ -8,7 +8,7 @@ import { useAuth } from "@/lib/auth";
 
 type Investigation = { id: string; title: string; description: string; status: string; updatedAt: string; _count?: { sourceLinks: number; notes: number; articles: number } };
 type Publication = { id: string; name: string; slug: string; members: { role: string }[]; _count: { articles: number } };
-type Article = { id: string; title: string; status: string; updatedAt: string; publication: { name: string } | null };
+type Article = { id: string; title: string; status: string; updatedAt: string; publication: { name: string } | null; topics: { name: string; slug: string }[] };
 
 export default function StudioPage() {
   const router = useRouter();
@@ -20,6 +20,8 @@ export default function StudioPage() {
   const [error, setError] = useState("");
   const [panel, setPanel] = useState<"investigation" | "publication" | "article" | null>(null);
   const [saving, setSaving] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [articleStatus, setArticleStatus] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -95,6 +97,15 @@ export default function StudioPage() {
 
   if (authLoading || loading) return <div className="page-loading"><span className="loading-dot" /> Opening your studio…</div>;
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const visibleInvestigations = investigations.filter((item) =>
+    `${item.title} ${item.description}`.toLowerCase().includes(normalizedSearch)
+  );
+  const visibleArticles = articles.filter((article) =>
+    `${article.title} ${article.topics.map(({ name }) => name).join(" ")}`.toLowerCase().includes(normalizedSearch) &&
+    (!articleStatus || article.status === articleStatus)
+  );
+
   return (
     <div className="workspace-page">
       <aside className="workspace-sidebar">
@@ -108,7 +119,7 @@ export default function StudioPage() {
           <a href="#publications"><span>⌂</span> Publications <small>{publications.length}</small></a>
         </nav>
         <div className="sidebar-security"><span>◇</span><b>Private by default</b><p>Your investigations and notes are visible only to you and collaborators you invite.</p></div>
-        <div className="sidebar-user"><span className="avatar">{user?.name.slice(0, 1).toUpperCase()}</span><span><b>{user?.name}</b><small>@{user?.username}</small></span><Link href="/signin" aria-label="Account settings">↗</Link></div>
+        <div className="sidebar-user"><span className="avatar">{user?.name.slice(0, 1).toUpperCase()}</span><span><b>{user?.name}</b><small>@{user?.username}</small></span><Link href="/settings" aria-label="Account settings">↗</Link></div>
       </aside>
       <main className="workspace-main">
         <div className="workspace-topline"><span>RESEARCH STUDIO <b>/</b> OVERVIEW</span><span>PRIVATE WORKSPACE <i /></span></div>
@@ -122,11 +133,15 @@ export default function StudioPage() {
           <div className="metric-card"><span>STORIES IN PROGRESS</span><b>{articles.filter((item) => item.status !== "PUBLISHED").length.toString().padStart(2, "0")}</b><small>Drafts and submissions</small></div>
           <div className="metric-card"><span>PUBLICATIONS</span><b>{publications.length.toString().padStart(2, "0")}</b><small>Your editorial homes</small></div>
         </div>
+        <div className="workspace-filter-bar">
+          <label>Search your workspace<input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Investigations, stories, topics" /></label>
+          <label>Story status<select value={articleStatus} onChange={(event) => setArticleStatus(event.target.value)}><option value="">All story statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Submitted</option><option value="IN_REVIEW">In review</option><option value="REVISION_REQUESTED">Revision requested</option><option value="APPROVED">Approved</option><option value="SCHEDULED">Scheduled</option><option value="PUBLISHED">Published</option></select></label>
+        </div>
         <section className="workspace-section" id="investigations">
           <div className="workspace-section-heading"><div><span className="eyebrow"><span className="eyebrow-line" /> THE PRIVATE RECORD</span><h2>Investigations <span>{investigations.length}</span></h2></div><button className="button button-outline button-small" onClick={() => setPanel("investigation")}>New investigation <span>＋</span></button></div>
-          {investigations.length === 0 ? <div className="workspace-empty"><span>⌕</span><div><b>Your first investigation starts with a question.</b><p>Create a private workspace for sources, notes, and the story you’re following.</p></div><button className="text-button" onClick={() => setPanel("investigation")}>Create one ↗</button></div> : (
+          {investigations.length === 0 ? <div className="workspace-empty"><span>⌕</span><div><b>Your first investigation starts with a question.</b><p>Create a private workspace for sources, notes, and the story you’re following.</p></div><button className="text-button" onClick={() => setPanel("investigation")}>Create one ↗</button></div> : visibleInvestigations.length === 0 ? <div className="workspace-empty"><span>⌕</span><div><b>No investigations match that search.</b><p>Try another title or description.</p></div></div> : (
             <div className="investigation-list">
-              {investigations.map((item, index) => <Link href={`/studio/investigations/${item.id}`} className="investigation-row" key={item.id}>
+              {visibleInvestigations.map((item, index) => <Link href={`/studio/investigations/${item.id}`} className="investigation-row" key={item.id}>
                 <span className={`investigation-glyph glyph-${index % 3}`}>{["⌕", "◉", "⌁"][index % 3]}</span>
                 <span className="investigation-name"><b>{item.title}</b><small>{item.description || "Private investigation"} · Updated {new Date(item.updatedAt).toLocaleDateString()}</small></span>
                 <span className="investigation-count">{item._count?.sourceLinks ?? 0} sources <i>·</i> {item._count?.notes ?? 0} notes</span><span className="row-arrow">↗</span>
@@ -136,8 +151,8 @@ export default function StudioPage() {
         </section>
         <section className="workspace-section" id="articles">
           <div className="workspace-section-heading"><div><span className="eyebrow"><span className="eyebrow-line" /> THE PUBLIC RECORD</span><h2>Your stories <span>{articles.length}</span></h2></div><button className="button button-outline button-small" onClick={() => setPanel("article")}>New draft <span>＋</span></button></div>
-          {articles.length === 0 ? <div className="workspace-empty"><span>▤</span><div><b>There’s room for the first draft.</b><p>Start a new story and connect it to an investigation whenever you’re ready.</p></div><button className="text-button" onClick={() => setPanel("article")}>Write a story ↗</button></div> : (
-            <div className="draft-list">{articles.map((article) => <Link className="draft-row" key={article.id} href={`/studio/articles/${article.id}`}><span className={`status-pill status-${article.status.toLowerCase()}`}>{article.status.replaceAll("_", " ")}</span><b>{article.title}</b><span>{article.publication?.name || "Independent draft"}</span><small>{new Date(article.updatedAt).toLocaleDateString()}</small><span className="row-arrow">↗</span></Link>)}</div>
+          {articles.length === 0 ? <div className="workspace-empty"><span>▤</span><div><b>There’s room for the first draft.</b><p>Start a new story and connect it to an investigation whenever you’re ready.</p></div><button className="text-button" onClick={() => setPanel("article")}>Write a story ↗</button></div> : visibleArticles.length === 0 ? <div className="workspace-empty"><span>▤</span><div><b>No stories match those filters.</b><p>Change the search or status filter to find another draft.</p></div></div> : (
+            <div className="draft-list">{visibleArticles.map((article) => <Link className="draft-row" key={article.id} href={`/studio/articles/${article.id}`}><span className={`status-pill status-${article.status.toLowerCase()}`}>{article.status.replaceAll("_", " ")}</span><b>{article.title}</b><span>{article.publication?.name || "Independent draft"}</span>{article.topics.slice(0, 2).map((topic) => <small className="draft-topic" key={topic.slug}>{topic.name}</small>)}<small>{new Date(article.updatedAt).toLocaleDateString()}</small><span className="row-arrow">↗</span></Link>)}</div>
           )}
         </section>
         <section className="workspace-section" id="publications">

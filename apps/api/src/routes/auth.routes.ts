@@ -1,15 +1,17 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import bcrypt from "bcryptjs";
+import { ArticleStatus } from "../generated/prisma/client";
 import { z } from "zod";
 import { database } from "../config/database";
 import { env } from "../config/env";
 import { authRateLimit, consumeAuthRateLimit } from "../config/auth-rate-limit";
-import { authenticate, clearSession, issueSession } from "../middleware/authenticate";
+import { authenticate, clearOAuthState, clearSession, issueSession, revokeCurrentSession } from "../middleware/authenticate";
 import { asyncHandler, HttpError } from "../middleware/errors";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../services/auth-email";
 import { createAuthToken, hashAuthToken } from "../services/auth-tokens";
 import { resolveGoogleAccount } from "../services/google-identity";
+import { deletePrivateFile } from "../services/storage";
 import { isPasswordSignupAllowed, isPublicSignupAllowed } from "../services/signup-policy";
 import { slugify } from "../services/slug";
 
@@ -137,7 +139,7 @@ routes.post(
       throw new HttpError(401, "Email or password is incorrect");
     }
     if (!user.emailVerified) throw new HttpError(403, "Please verify your email address before signing in.");
-    await issueSession(user.id, response, user.sessionVersion);
+    await issueSession(user.id, response, user.sessionVersion, db);
     response.json({ user: { id: user.id, email: user.email, name: user.name, username: user.username, avatarUrl: user.avatarUrl } });
   })
 );
@@ -233,6 +235,10 @@ routes.post(
         where: { id: token.userId },
         data: { passwordHash, sessionVersion: { increment: 1 } }
       });
+      await transaction.userSession.updateMany({
+        where: { userId: token.userId, revokedAt: null },
+        data: { revokedAt: now }
+      });
       await transaction.passwordResetToken.updateMany({
         where: { userId: token.userId, usedAt: null },
         data: { usedAt: now }
@@ -246,19 +252,205 @@ routes.post(
   })
 );
 
-routes.post("/logout", (_request, response) => {
-  clearSession(response);
+routes.post("/logout", asyncHandler(async (request, response) => {
+  await revokeCurrentSession(request, response, db);
   response.status(204).end();
-});
+}));
 
 routes.get("/me", authenticateMiddleware, asyncHandler(async (request, response) => {
   const user = await db.user.findUnique({
     where: { id: request.userId },
-    select: { id: true, email: true, name: true, username: true, avatarUrl: true }
+    select: {
+      id: true, email: true, name: true, username: true, avatarUrl: true, bio: true,
+      passwordHash: true, googleSubject: true
+    }
   });
   if (!user) throw new HttpError(401, "Account no longer exists");
+  response.json({
+    user: {
+      id: user.id, email: user.email, name: user.name, username: user.username,
+      avatarUrl: user.avatarUrl, bio: user.bio,
+      linkedAccounts: { google: Boolean(user.googleSubject), password: Boolean(user.passwordHash) }
+    }
+  });
+}));
+
+routes.patch("/me", authenticateMiddleware, asyncHandler(async (request, response) => {
+  const input = z.object({
+    name: z.string().trim().min(2).max(100).optional(),
+    bio: z.string().trim().max(500).optional(),
+    avatarUrl: z.union([
+      z.literal(""),
+      z.string().url().max(2048).refine((value) => {
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password;
+      }, "Avatar URLs must use HTTPS and contain no credentials")
+    ]).optional()
+  }).parse(request.body);
+  const user = await db.user.update({
+    where: { id: request.userId },
+    data: {
+      name: input.name,
+      bio: input.bio,
+      avatarUrl: input.avatarUrl === undefined ? undefined : input.avatarUrl || null
+    },
+    select: { id: true, email: true, name: true, username: true, avatarUrl: true, bio: true }
+  });
   response.json({ user });
 }));
+
+routes.get("/sessions", authenticateMiddleware, asyncHandler(async (request, response) => {
+  const sessions = await db.userSession.findMany({
+    where: { userId: request.userId, revokedAt: null, expiresAt: { gt: new Date() } },
+    orderBy: { lastUsedAt: "desc" },
+    select: { id: true, createdAt: true, lastUsedAt: true, expiresAt: true }
+  });
+  response.json({
+    sessions: sessions.map((session) => ({
+      ...session,
+      current: session.id === request.sessionId
+    }))
+  });
+}));
+
+routes.delete("/sessions/:id", authenticateMiddleware, asyncHandler(async (request, response) => {
+  const result = await db.userSession.updateMany({
+    where: { id: request.params.id, userId: request.userId, revokedAt: null, expiresAt: { gt: new Date() } },
+    data: { revokedAt: new Date() }
+  });
+  if (result.count !== 1) throw new HttpError(404, "Session not found");
+  if (request.params.id === request.sessionId) clearSession(response);
+  response.status(204).end();
+}));
+
+routes.post("/logout-all", authenticateMiddleware, asyncHandler(async (request, response) => {
+  const now = new Date();
+  await db.$transaction([
+    db.user.update({ where: { id: request.userId }, data: { sessionVersion: { increment: 1 } } }),
+    db.userSession.updateMany({ where: { userId: request.userId, revokedAt: null }, data: { revokedAt: now } })
+  ]);
+  clearSession(response);
+  clearOAuthState(response);
+  response.status(204).end();
+}));
+
+routes.delete(
+  "/account",
+  rateLimit("account-delete", 3, 60 * 60, ["ip"]),
+  authenticateMiddleware,
+  asyncHandler(async (request, response) => {
+    const userId = request.userId!;
+    const ownedPublications = await db.publication.findMany({
+      where: { createdById: userId },
+      select: { name: true }
+    });
+    if (ownedPublications.length) {
+      throw new HttpError(409, "Transfer ownership of your publications before deleting your account.");
+    }
+
+    const investigationIds = await db.investigation.findMany({
+      where: { ownerId: userId },
+      select: { id: true }
+    });
+    const sourceIds = await db.source.findMany({
+      where: { createdById: userId },
+      select: { id: true }
+    });
+    const sourcesFromInvestigations = investigationIds.length
+      ? await db.investigationSource.findMany({
+        where: { investigationId: { in: investigationIds.map(({ id }) => id) } },
+        select: { sourceId: true }
+      })
+      : [];
+    const privateSourceIds = [...new Set([
+      ...sourceIds.map(({ id }) => id),
+      ...sourcesFromInvestigations.map(({ sourceId }) => sourceId)
+    ])];
+    const files = await db.sourceFile.findMany({
+      where: {
+        OR: [
+          { uploaderId: userId },
+          ...(privateSourceIds.length ? [{ sourceId: { in: privateSourceIds } }] : [])
+        ]
+      },
+      select: { storageKey: true }
+    });
+    for (const file of files) await deletePrivateFile(file.storageKey);
+
+    const publiclyReferencedSources = privateSourceIds.length
+      ? await db.articleSource.findMany({
+        where: {
+          sourceId: { in: privateSourceIds },
+          article: { status: ArticleStatus.PUBLISHED }
+        },
+        select: { sourceId: true }
+      })
+      : [];
+    const retainedSourceIds = new Set(publiclyReferencedSources.map(({ sourceId }) => sourceId));
+    const removedSourceIds = privateSourceIds.filter((id) => !retainedSourceIds.has(id));
+    const deletedEmail = `deleted-${userId}@deleted.fieldnotes.invalid`;
+
+    await db.$transaction(async (transaction) => {
+      await transaction.userSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+      await transaction.userSession.deleteMany({ where: { userId } });
+      await transaction.sourceFile.deleteMany({
+        where: {
+          OR: [
+            { uploaderId: userId },
+            ...(privateSourceIds.length ? [{ sourceId: { in: privateSourceIds } }] : [])
+          ]
+        }
+      });
+      if (removedSourceIds.length) {
+        await transaction.source.deleteMany({ where: { id: { in: removedSourceIds } } });
+      }
+      if (retainedSourceIds.size) {
+        await transaction.source.updateMany({
+          where: { id: { in: [...retainedSourceIds] } },
+          data: {
+            titleCipher: "",
+            originalUrlCipher: "",
+            publisherCipher: "",
+            authorNameCipher: "",
+            descriptionCipher: ""
+          }
+        });
+      }
+      await transaction.investigation.deleteMany({ where: { ownerId: userId } });
+      await transaction.investigationMember.deleteMany({ where: { userId } });
+      await transaction.researchNote.deleteMany({ where: { authorId: userId } });
+      await transaction.timelineEntry.deleteMany({ where: { authorId: userId } });
+      await transaction.article.deleteMany({
+        where: { authorId: userId, status: { not: ArticleStatus.PUBLISHED } }
+      });
+      await transaction.articleVersion.deleteMany({ where: { authorId: userId } });
+      await transaction.reviewComment.deleteMany({ where: { authorId: userId } });
+      await transaction.verificationToken.deleteMany({ where: { userId } });
+      await transaction.passwordResetToken.deleteMany({ where: { userId } });
+      await transaction.publicationMember.deleteMany({ where: { userId } });
+      await transaction.user.update({
+        where: { id: userId },
+        data: {
+          email: deletedEmail,
+          name: "Former FIELDNOTES contributor",
+          bio: "",
+          avatarUrl: null,
+          passwordHash: null,
+          googleSubject: null,
+          emailVerified: false,
+          deletedAt: new Date(),
+          sessionVersion: { increment: 1 }
+        }
+      });
+    });
+    clearSession(response);
+    clearOAuthState(response);
+    response.status(204).end();
+  })
+);
 
 routes.get("/google", (_request, response) => {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) throw new HttpError(503, "Google sign-in is not configured");

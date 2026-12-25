@@ -34,8 +34,18 @@ export function Header() {
     setError("");
     try {
       await signOut();
-      router.push("/");
+      router.push("/signin");
       router.refresh();
+    } catch (problem) {
+      setError(problem instanceof ApiError ? problem.message : "Could not sign out. Please try again.");
+    }
+  }
+
+  async function handleSignOutAndReturn() {
+    setError("");
+    try {
+      await signOut();
+      router.replace("/signin");
     } catch (problem) {
       setError(problem instanceof ApiError ? problem.message : "Could not sign out. Please try again.");
     }
@@ -59,6 +69,8 @@ export function Header() {
           })}
           <Link className="mobile-search-link" href="/discover" onClick={closeMenu}>Search reporting</Link>
           {user && <Link className="mobile-studio-link" href="/studio" onClick={closeMenu}>Research studio</Link>}
+          {user && <Link className="mobile-studio-link" href="/settings" onClick={closeMenu}>Account settings</Link>}
+          {user && <button className="mobile-sign-in mobile-menu-sign-out" onClick={() => { closeMenu(); void handleSignOutAndReturn(); }}>Sign out</button>}
           {!loading && !user && <Link className="mobile-sign-in" href="/signin" onClick={closeMenu}>Sign in</Link>}
         </nav>
         <div className="header-actions">
@@ -69,9 +81,10 @@ export function Header() {
           {loading ? <span className="loading-dot" aria-label="Loading account" /> : user ? (
             <>
               <Link className="header-studio-link" href="/studio">Research studio</Link>
-              <Link className="avatar-link" href="/studio" aria-label={`Account for ${user.name}`}>
+              <Link className="avatar-link" href="/settings" aria-label={`Account settings for ${user.name}`}>
                 <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
               </Link>
+              <Link className="text-button desktop-only" href="/settings">Account</Link>
               <button className="text-button desktop-only" onClick={handleSignOut}>Sign out</button>
             </>
           ) : (

@@ -14,7 +14,7 @@ type ArticleCard = {
   publishedAt: string;
   section: string;
   format: string;
-  author: { name: string; username: string };
+  author: { name: string; username: string; avatarUrl: string | null };
   publication: { name: string; slug: string };
   topics: { topic: { name: string; slug: string } }[];
 };
@@ -93,7 +93,7 @@ export function ArticleList({
               <h3><Link href={`/article/${article.publication.slug}/${article.slug}`}>{article.title}</Link></h3>
               {article.subtitle && <p className="story-subtitle">{article.subtitle}</p>}
               <p>{article.excerpt}</p>
-              <div className="story-byline"><span className="avatar avatar-small">{article.author.name.slice(0, 1)}</span><span>{article.author.name}</span><span className="byline-dot">·</span><span>{article.publication.name}</span></div>
+              <div className="story-byline"><Link className="avatar avatar-small" href={`/authors/${article.author.username}`} aria-label={`View ${article.author.name}'s profile`}>{article.author.avatarUrl ? <img className="avatar-image" src={article.author.avatarUrl} alt="" referrerPolicy="no-referrer" /> : article.author.name.slice(0, 1)}</Link><Link href={`/authors/${article.author.username}`}>{article.author.name}</Link><span className="byline-dot">·</span><Link href={`/publications/${article.publication.slug}`}>{article.publication.name}</Link></div>
               {article.topics.length > 0 && <ul className="story-topics">{article.topics.map(({ topic: item }) => <li key={item.slug}><Link href={`/topics/${item.slug}`}>{item.name}</Link></li>)}</ul>}
             </div>
           </article>;

@@ -58,15 +58,15 @@ The API now uses the hosting-provided `PORT` if `API_PORT` is unset. Set `NODE_E
 
 ## Database migrations
 
-1. Create the production DB and configure `DATABASE_URL` for application runtime and `DATABASE_DIRECT_URL` for direct migration access.
+1. Create the production DB and configure `DATABASE_URL` for application runtime and `MIGRATION_DATABASE_URL` for direct migration access. `DATABASE_DIRECT_URL` is supported as a legacy fallback.
 2. Take/confirm a backup and inspect the migration SQL.
-3. Run the migration **once** from a pre-deploy/one-off job before deploying code that depends on the new schema:
+3. Confirm the checked-in `20261225200000_profile_sessions` migration is included, then run migrations **once** from a pre-deploy/one-off job before deploying code that depends on the new schema:
 
    ```sh
    npm run db:migrate -w @fieldnotes/api
    ```
 
-4. Do not set a pooled URL as `DATABASE_DIRECT_URL`; do not launch one migration per replica.
+4. Do not set a pooled URL as `MIGRATION_DATABASE_URL` (or `DATABASE_DIRECT_URL`); do not launch one migration per replica.
 5. Deploy API, worker, and web. Roll back app binaries only if the migration is backward-compatible; database schema rollback is a separate controlled operation.
 
 ## Domain and auth wiring

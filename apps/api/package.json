@@ -6,7 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "npm run db:generate && tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "test": "tsx --test src/services/discovery.test.ts src/services/google-identity.test.ts src/services/signup-policy.test.ts src/services/storage.test.ts src/services/auth-tokens.test.ts src/routes/auth.integration.test.ts",
+    "test": "tsx --test src/services/discovery.test.ts src/services/google-identity.test.ts src/services/signup-policy.test.ts src/services/storage.test.ts src/services/auth-tokens.test.ts src/routes/auth.integration.test.ts src/routes/platform.integration.test.ts",
     "test:smtp": "tsx src/scripts/smtp-smoke.ts",
     "storage:smoke": "node dist/scripts/storage-smoke.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",

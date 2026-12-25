@@ -117,3 +117,24 @@ fileRoutes.get("/:fileId/content", asyncHandler(async (request, response) => {
   response.setHeader("Cache-Control", "private, no-store");
   response.send(content);
 }));
+
+fileRoutes.delete("/:fileId", asyncHandler(async (request, response) => {
+  const file = await database.sourceFile.findUnique({
+    where: { id: request.params.fileId },
+    include: { source: { select: { createdById: true, investigations: { select: { investigationId: true } } } } }
+  });
+  if (!file) throw new HttpError(404, "File not found");
+  if (file.source.createdById !== request.userId) {
+    const membership = await database.investigationMember.findFirst({
+      where: {
+        userId: request.userId!,
+        investigationId: { in: file.source.investigations.map(({ investigationId }) => investigationId) }
+      },
+      select: { investigationId: true }
+    });
+    if (!membership) throw new HttpError(404, "File not found");
+  }
+  await deletePrivateFile(file.storageKey);
+  await database.sourceFile.delete({ where: { id: file.id } });
+  response.status(204).end();
+}));

@@ -1,11 +1,12 @@
 import { Router } from "express";
-import { SourceStatus, SourceType } from "../generated/prisma/client";
+import { ArticleStatus, SourceStatus, SourceType } from "../generated/prisma/client";
 import { z } from "zod";
 import { database } from "../config/database";
 import { decrypt, encrypt } from "../config/encryption";
 import { authenticate } from "../middleware/authenticate";
 import { asyncHandler, HttpError } from "../middleware/errors";
 import { requireInvestigationAccess } from "../services/access";
+import { deletePrivateFile } from "../services/storage";
 
 export const investigationRoutes = Router();
 investigationRoutes.use(authenticate);
@@ -125,6 +126,44 @@ investigationRoutes.patch("/:id", asyncHandler(async (request, response) => {
   });
 }));
 
+investigationRoutes.delete("/:id", asyncHandler(async (request, response) => {
+  const investigation = await database.investigation.findUnique({
+    where: { id: request.params.id },
+    select: { id: true, ownerId: true, sourceLinks: { select: { sourceId: true } } }
+  });
+  if (!investigation || investigation.ownerId !== request.userId) {
+    throw new HttpError(404, "Investigation not found");
+  }
+  const sourceIds = investigation.sourceLinks.map(({ sourceId }) => sourceId);
+  const privateSources = sourceIds.length
+    ? await database.source.findMany({
+      where: {
+        id: { in: sourceIds },
+        createdById: request.userId,
+        investigations: { every: { investigationId: request.params.id } },
+        articleReferences: { none: { article: { status: ArticleStatus.PUBLISHED } } }
+      },
+      select: { id: true }
+    })
+    : [];
+  const privateSourceIds = privateSources.map(({ id }) => id);
+  const files = privateSourceIds.length
+    ? await database.sourceFile.findMany({
+      where: { sourceId: { in: privateSourceIds } },
+      select: { storageKey: true }
+    })
+    : [];
+  for (const file of files) await deletePrivateFile(file.storageKey);
+  await database.$transaction(async (transaction) => {
+    if (privateSourceIds.length) {
+      await transaction.sourceFile.deleteMany({ where: { sourceId: { in: privateSourceIds } } });
+      await transaction.source.deleteMany({ where: { id: { in: privateSourceIds } } });
+    }
+    await transaction.investigation.delete({ where: { id: investigation.id } });
+  });
+  response.status(204).end();
+}));
+
 investigationRoutes.post("/:id/sources", asyncHandler(async (request, response) => {
   await requireInvestigationAccess(request.userId!, request.params.id);
   const input = z.object({
@@ -169,6 +208,43 @@ investigationRoutes.post("/:id/notes", asyncHandler(async (request, response) =>
     data: { investigationId: request.params.id, authorId: request.userId!, titleCipher: encrypt(input.title), contentCipher: encrypt(input.content) }
   });
   response.status(201).json({ note: { id: note.id, title: input.title, content: input.content, updatedAt: note.updatedAt } });
+}));
+
+investigationRoutes.patch("/:id/notes/:noteId", asyncHandler(async (request, response) => {
+  await requireInvestigationAccess(request.userId!, request.params.id);
+  const note = await database.researchNote.findFirst({
+    where: { id: request.params.noteId, investigationId: request.params.id, authorId: request.userId },
+    select: { id: true }
+  });
+  if (!note) throw new HttpError(404, "Research note not found");
+  const input = z.object({
+    title: z.string().trim().min(1).max(180).optional(),
+    content: z.string().min(1).max(50_000).optional()
+  }).refine((value) => value.title !== undefined || value.content !== undefined, "Provide a title or note body").parse(request.body);
+  const updated = await database.researchNote.update({
+    where: { id: note.id },
+    data: {
+      titleCipher: input.title === undefined ? undefined : encrypt(input.title),
+      contentCipher: input.content === undefined ? undefined : encrypt(input.content)
+    }
+  });
+  response.json({
+    note: {
+      id: updated.id,
+      title: decrypt(updated.titleCipher),
+      content: decrypt(updated.contentCipher),
+      updatedAt: updated.updatedAt
+    }
+  });
+}));
+
+investigationRoutes.delete("/:id/notes/:noteId", asyncHandler(async (request, response) => {
+  await requireInvestigationAccess(request.userId!, request.params.id);
+  const removed = await database.researchNote.deleteMany({
+    where: { id: request.params.noteId, investigationId: request.params.id, authorId: request.userId }
+  });
+  if (removed.count !== 1) throw new HttpError(404, "Research note not found");
+  response.status(204).end();
 }));
 
 investigationRoutes.post("/:id/timeline", asyncHandler(async (request, response) => {

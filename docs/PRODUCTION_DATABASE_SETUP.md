@@ -14,7 +14,7 @@ Recommended for the initial deployment: managed PostgreSQL in the same region as
 4. Copy the provider's PostgreSQL URI from its dashboard. Preserve required TLS query parameters and percent-encode special characters in usernames/passwords.
 5. Configure two separate values in the API and migration environment:
    - `DATABASE_URL`: runtime connection string. Use the provider's pooled endpoint only after verifying `pg`/Prisma adapter compatibility. A direct endpoint is acceptable at small scale if the provider's connection limit is sufficient.
-   - `DATABASE_DIRECT_URL`: direct, non-pooled PostgreSQL URI for Prisma migrations. The repository's Prisma config now uses this when present and falls back to `DATABASE_URL`.
+   - `MIGRATION_DATABASE_URL`: direct, non-pooled PostgreSQL URI for Prisma migrations. Prisma config prefers this, then the legacy `DATABASE_DIRECT_URL`, then `DATABASE_URL`.
 6. Restrict database access to app/migration services; enable database audit/connection logs only with an appropriate sensitive-data retention policy.
 
 The Prisma runtime uses `new PrismaPg({ connectionString: env.DATABASE_URL })`. There is no explicit application pool-size setting in this repository. Account for the default `pg` pool for each API process when choosing instance and connection limits; do not scale API replicas without monitoring open connections.
@@ -23,12 +23,15 @@ The Prisma runtime uses `new PrismaPg({ connectionString: env.DATABASE_URL })`. 
 
 There is no seed script. No demo user, publication, or editorial content is created automatically. The migration runner is `npm run db:migrate -w @fieldnotes/api`; the migration directory is `apps/api/prisma/migrations`.
 
-Before applying migrations, take a provider snapshot or verified logical backup. Run migrations once, from a deployment/pre-deploy job with `DATABASE_DIRECT_URL` available, before serving code that depends on the new schema:
+The profile/session release adds `20261225200000_profile_sessions`, which adds public profile fields and the `UserSession` table. Apply it before deploying code that lists or revokes sessions; do not create the table manually.
+
+Before applying migrations, take a provider snapshot or verified logical backup. Run migrations once, from a deployment/pre-deploy job with `MIGRATION_DATABASE_URL` set to the direct URI, before serving code that depends on the new schema:
 
 ```sh
-npm run db:generate
 npm run db:migrate -w @fieldnotes/api
 ```
+
+This command runs `prisma migrate deploy`; it applies only checked-in migrations and does not create a shadow database. Do not use `prisma migrate dev` against production.
 
 For the current release pipeline, the API build needs the Prisma client generated:
 
@@ -45,12 +48,12 @@ Use additive, backward-compatible migrations for rolling deployments. Review gen
 - Use the provider-issued TLS URI/settings; require TLS for remote PostgreSQL. Do not disable certificate validation to work around a connection error.
 - Keep the migration connection direct. Poolers can reject migration operations or session-level behavior.
 - Use a pooled runtime URL only if the provider documents support for PostgreSQL's protocol and Prisma's `pg` adapter. Run staging load tests against that exact endpoint.
-- If the provider offers separate direct and pooled URIs, map them to `DATABASE_DIRECT_URL` and `DATABASE_URL`, respectively. Never prefix either variable with `NEXT_PUBLIC_`.
+- If the provider offers separate direct and pooled URIs, map them to `MIGRATION_DATABASE_URL` and `DATABASE_URL`, respectively. `DATABASE_DIRECT_URL` remains a supported legacy fallback. Never prefix either variable with `NEXT_PUBLIC_`.
 - Keep the database and API in the same region/private network to reduce latency and avoid unnecessary transfer charges.
 
 ## Connectivity and health checks
 
-The API health endpoint runs `SELECT 1` and a Redis queue query. It returns HTTP 200 only when both dependencies pass:
+The API health endpoint runs `SELECT 1` and a Redis queue query. It returns HTTP 503 if PostgreSQL is unavailable. If PostgreSQL is healthy but Redis is unavailable, it returns HTTP 200 with `"status":"degraded"` and `"services.redis":false`; it returns `"status":"healthy"` only when both dependencies pass:
 
 ```sh
 curl -fsS https://<api-host>/health
@@ -76,7 +79,7 @@ With secrets stored in a platform shell/job, run the migration there. Avoid putt
 
   ```sh
   pg_dump --format=custom --no-owner --no-acl \
-    --dbname="$DATABASE_DIRECT_URL" \
+    --dbname="$MIGRATION_DATABASE_URL" \
     --file=fieldnotes-production-YYYY-MM-DD.dump
   pg_restore --list fieldnotes-production-YYYY-MM-DD.dump
   ```

@@ -3,7 +3,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
 
-export type User = { id: string; name: string; username: string; email: string; avatarUrl: string | null };
+export type User = {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+  avatarUrl: string | null;
+  bio: string;
+  linkedAccounts?: { google: boolean; password: boolean };
+};
 type AuthContextValue = {
   user: User | null;
   loading: boolean;

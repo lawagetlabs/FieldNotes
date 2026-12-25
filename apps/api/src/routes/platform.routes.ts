@@ -34,7 +34,7 @@ platformRoutes.get("/public/articles", asyncHandler(async (request, response) =>
       take: input.pageSize,
       select: {
         id: true, title: true, slug: true, subtitle: true, excerpt: true, publishedAt: true, section: true, format: true,
-        author: { select: { name: true, username: true } },
+        author: { select: { name: true, username: true, avatarUrl: true } },
         publication: { select: { name: true, slug: true } },
         topics: { select: { topic: { select: { name: true, slug: true } } } }
       }
@@ -159,7 +159,7 @@ platformRoutes.get("/public/articles/:publicationSlug/:articleSlug", asyncHandle
       format: true,
       publishedAt: true,
       updatedAt: true,
-      author: { select: { name: true, username: true } },
+      author: { select: { name: true, username: true, avatarUrl: true } },
       publication: { select: { name: true, slug: true, description: true } },
       references: { select: { publicLabel: true, publicNote: true, publicUrl: true } },
       topics: { select: { topic: { select: { name: true, slug: true } } } },
@@ -184,10 +184,11 @@ platformRoutes.get("/public/articles/:publicationSlug/:articleSlug", asyncHandle
 platformRoutes.get("/public/authors/:username", asyncHandler(async (request, response) => {
   const author = await database.user.findUnique({
     where: { username: request.params.username },
-    select: { name: true, username: true, avatarUrl: true }
+    select: { name: true, username: true, avatarUrl: true, bio: true, deletedAt: true }
   });
   if (!author) throw new HttpError(404, "Author not found");
-  response.json({ author });
+  const { deletedAt, ...publicAuthor } = author;
+  response.json({ author: { ...publicAuthor, accountDeleted: deletedAt !== null } });
 }));
 
 platformRoutes.use(authenticate);
@@ -217,6 +218,115 @@ platformRoutes.get("/publications", asyncHandler(async (request, response) => {
   response.json({ publications });
 }));
 
+platformRoutes.get("/publications/:id/members", asyncHandler(async (request, response) => {
+  await requirePublicationRole(request.userId!, request.params.id, [MemberRole.OWNER, MemberRole.EDITOR]);
+  const members = await database.publicationMember.findMany({
+    where: { publicationId: request.params.id },
+    orderBy: [{ role: "asc" }, { createdAt: "asc" }],
+    select: {
+      role: true,
+      createdAt: true,
+      user: { select: { id: true, name: true, username: true, email: true } }
+    }
+  });
+  response.json({ members: members.map(({ user, ...membership }) => ({ ...user, ...membership })) });
+}));
+
+platformRoutes.post("/publications/:id/members", asyncHandler(async (request, response) => {
+  await requirePublicationRole(request.userId!, request.params.id, [MemberRole.OWNER]);
+  const input = z.object({
+    email: z.string().email().max(254).transform((value) => value.toLowerCase()),
+    role: z.enum(["EDITOR", "CONTRIBUTOR", "READER"]).default("CONTRIBUTOR")
+  }).parse(request.body);
+  const user = await database.user.findUnique({
+    where: { email: input.email },
+    select: { id: true, name: true, username: true, deletedAt: true }
+  });
+  if (!user || user.deletedAt) throw new HttpError(404, "No active FIELDNOTES account was found for that email");
+  try {
+    const membership = await database.publicationMember.create({
+      data: { publicationId: request.params.id, userId: user.id, role: input.role },
+      select: { role: true, createdAt: true }
+    });
+    response.status(201).json({ member: { id: user.id, name: user.name, username: user.username, ...membership } });
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+      throw new HttpError(409, "That account is already a publication member");
+    }
+    throw error;
+  }
+}));
+
+platformRoutes.patch("/publications/:id/members/:userId", asyncHandler(async (request, response) => {
+  await requirePublicationRole(request.userId!, request.params.id, [MemberRole.OWNER]);
+  const input = z.object({ role: z.enum(["EDITOR", "CONTRIBUTOR", "READER"]) }).parse(request.body);
+  const publication = await database.publication.findUnique({
+    where: { id: request.params.id },
+    select: { createdById: true }
+  });
+  if (!publication) throw new HttpError(404, "Publication not found");
+  if (publication.createdById === request.params.userId) {
+    throw new HttpError(409, "Transfer publication ownership before changing the owner's role");
+  }
+  const updated = await database.publicationMember.updateMany({
+    where: { publicationId: request.params.id, userId: request.params.userId },
+    data: { role: input.role }
+  });
+  if (updated.count !== 1) throw new HttpError(404, "Publication member not found");
+  response.status(204).end();
+}));
+
+platformRoutes.delete("/publications/:id/members/:userId", asyncHandler(async (request, response) => {
+  await requirePublicationRole(request.userId!, request.params.id, [MemberRole.OWNER]);
+  const publication = await database.publication.findUnique({
+    where: { id: request.params.id },
+    select: { createdById: true }
+  });
+  if (!publication) throw new HttpError(404, "Publication not found");
+  if (publication.createdById === request.params.userId) {
+    throw new HttpError(409, "Transfer publication ownership before removing the owner");
+  }
+  const removed = await database.publicationMember.deleteMany({
+    where: { publicationId: request.params.id, userId: request.params.userId }
+  });
+  if (removed.count !== 1) throw new HttpError(404, "Publication member not found");
+  response.status(204).end();
+}));
+
+platformRoutes.post("/publications/:id/transfer", asyncHandler(async (request, response) => {
+  const input = z.object({ userId: z.string().uuid() }).parse(request.body);
+  const publication = await database.publication.findUnique({
+    where: { id: request.params.id },
+    select: { createdById: true }
+  });
+  if (!publication || publication.createdById !== request.userId) {
+    throw new HttpError(404, "Publication not found");
+  }
+  if (input.userId === request.userId) throw new HttpError(400, "Choose a different publication member");
+  const target = await database.publicationMember.findUnique({
+    where: { publicationId_userId: { publicationId: request.params.id, userId: input.userId } },
+    select: { role: true, user: { select: { deletedAt: true } } }
+  });
+  if (!target || target.user.deletedAt || (target.role !== MemberRole.OWNER && target.role !== MemberRole.EDITOR)) {
+    throw new HttpError(400, "The new owner must be an active owner or editor of this publication");
+  }
+  await database.$transaction([
+    database.publication.update({
+      where: { id: request.params.id },
+      data: { createdById: input.userId }
+    }),
+    database.publicationMember.update({
+      where: { publicationId_userId: { publicationId: request.params.id, userId: input.userId } },
+      data: { role: MemberRole.OWNER }
+    }),
+    database.publicationMember.update({
+      where: { publicationId_userId: { publicationId: request.params.id, userId: request.userId! } },
+      data: { role: MemberRole.EDITOR }
+    })
+  ]);
+  response.status(204).end();
+}));
+
 platformRoutes.post("/publications", asyncHandler(async (request, response) => {
   const input = z.object({
     name: z.string().trim().min(2).max(120),
@@ -239,13 +349,44 @@ platformRoutes.post("/publications", asyncHandler(async (request, response) => {
   response.status(201).json({ publication });
 }));
 
+platformRoutes.patch("/publications/:id", asyncHandler(async (request, response) => {
+  await requirePublicationRole(request.userId!, request.params.id, [MemberRole.OWNER, MemberRole.EDITOR]);
+  const input = z.object({
+    name: z.string().trim().min(2).max(120).optional(),
+    description: z.string().max(2000).optional(),
+    editorialPolicy: z.string().max(5000).optional()
+  }).parse(request.body);
+  const publication = await database.publication.update({
+    where: { id: request.params.id },
+    data: input
+  });
+  response.json({ publication });
+}));
+
+platformRoutes.delete("/publications/:id", asyncHandler(async (request, response) => {
+  await requirePublicationRole(request.userId!, request.params.id, [MemberRole.OWNER]);
+  const articleCount = await database.article.count({ where: { publicationId: request.params.id } });
+  if (articleCount) throw new HttpError(409, "A publication with stories cannot be deleted");
+  await database.publication.delete({ where: { id: request.params.id } });
+  response.status(204).end();
+}));
+
 platformRoutes.get("/articles", asyncHandler(async (request, response) => {
   const articles = await database.article.findMany({
     where: { authorId: request.userId, status: { not: ArticleStatus.ARCHIVED } },
     orderBy: { updatedAt: "desc" },
-    include: { publication: { select: { name: true } } }
+    include: {
+      publication: { select: { name: true } },
+      topics: { select: { topic: { select: { name: true, slug: true } } } }
+    }
   });
-  response.json({ articles: articles.map(({ bodyCipher, ...article }) => ({ ...article, body: decrypt(bodyCipher) })) });
+  response.json({
+    articles: articles.map(({ bodyCipher, topics, ...article }) => ({
+      ...article,
+      body: decrypt(bodyCipher),
+      topics: topics.map(({ topic }) => topic)
+    }))
+  });
 }));
 
 platformRoutes.post("/articles", asyncHandler(async (request, response) => {
