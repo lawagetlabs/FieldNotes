@@ -7,7 +7,7 @@
 3. Put API secrets and database/service URLs in the Vercel **API project** environment; put Next.js public/site/API-origin variables in the **web project** environment. Put the worker's `REDIS_URL` and heartbeat interval in the root local `.env`. Never paste secrets into chat.
 4. From your machine, configure the Neon URLs in `.env`, then run `npm ci`, `npm run db:generate`, and `npm run db:migrate`. No seed script exists.
 5. Add Supabase S3 credentials to local `.env`; build the API and run the real storage smoke test. Complete the Neon scratch-branch backup/restore drill.
-6. Import the repository into **two Vercel projects**: API root `apps/api` and web root `apps/web`. The API project exposes Express routes as Vercel Functions; the web rewrite proxies `/api/*` to the API project. For this pilot, the production URLs are `https://fieldnotes-llf15mfge-fieldgate.vercel.app` (web) and `https://fieldnotes-mu6tk563g-fieldgate.vercel.app` (API).
+6. Import the repository into **two Vercel projects**: API root `apps/api` and web root `apps/web`. API routes use the root catch-all plus a Vercel function under `api/v1/` for the versioned API prefix; both export the same Express app. The web rewrite proxies `/api/*` to the API project. Production URLs: `https://fieldnotes-snowy.vercel.app` (web) and `https://fieldnotes-api.vercel.app` (API).
 7. Start the worker on your machine: `docker compose -f docker-compose.worker.yml up --build -d`. It uses Upstash, not a local Redis/Postgres container. It stops when your machine or Docker stops.
 8. Run the checks below: production web/API URLs and health, OAuth, API upload/download limits, worker heartbeat, offline queue/drain, and job retry inspection.
 
@@ -15,13 +15,13 @@
 
 Use two Vercel projects to keep the Next.js build and Express functions independent:
 
-- **API project:** GitHub repository root directory `apps/api`; configure the production API build command from `apps/api/vercel.json`. Enable access to repository files outside the project root if Vercel offers that monorepo option. Production URL: `https://fieldnotes-mu6tk563g-fieldgate.vercel.app`.
-- **Web project:** same GitHub repository, root directory `apps/web`, Next.js framework preset. `apps/web/vercel.json` proxies `/api/*` to `https://fieldnotes-mu6tk563g-fieldgate.vercel.app/api/*`. Production URL: `https://fieldnotes-llf15mfge-fieldgate.vercel.app`.
+- **API project:** GitHub repository root directory `apps/api`; configure the production API build command from `apps/api/vercel.json`. Enable access to repository files outside the project root if Vercel offers that monorepo option. Production URL: `https://fieldnotes-api.vercel.app`.
+- **Web project:** same GitHub repository, root directory `apps/web`, Next.js framework preset. `apps/web/vercel.json` proxies `/api/*` to `https://fieldnotes-api.vercel.app/api/*`. Production URL: `https://fieldnotes-snowy.vercel.app`.
 
-The browser uses `NEXT_PUBLIC_API_URL=/api/v1`. The rewrite makes API requests and Google callbacks same-origin with the web project, so the existing secure, HTTP-only session cookie works without third-party-cookie settings. The API's `WEB_ORIGIN` must be the exact production web origin. The Google redirect URI is the existing API route proxied through that origin:
+The browser uses `NEXT_PUBLIC_API_URL=https://fieldnotes-snowy.vercel.app/api/v1`. The sign-in link appends `/auth/google`; the resulting `/api/v1/auth/google` request is proxied to the matching path on the API project. The rewrite preserves the complete `/api/...` path, so the existing secure, HTTP-only session cookie works without third-party-cookie settings. The API's `WEB_ORIGIN` must be the exact production web origin. The Google redirect URI is the existing API route proxied through that origin:
 
 ```text
-https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1/auth/google/callback
+https://fieldnotes-snowy.vercel.app/api/v1/auth/google/callback
 ```
 
 This app's callback is **not** `/auth/google/callback` without `/api/v1`. Add the exact URI to the Google OAuth client's authorized redirect URIs. Add the web origin as an authorized JavaScript origin. While the Google consent screen is in testing mode, add the account used for the round-trip test as a test user.
@@ -29,21 +29,21 @@ This app's callback is **not** `/auth/google/callback` without `/api/v1`. Add th
 Set these five URL variables in **Production on both Vercel projects**. The API URL has the `/api/v1` prefix exactly once; do not add trailing slashes:
 
 ```text
-APP_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-WEB_ORIGIN=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-NEXT_PUBLIC_API_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1
-FIELDNOTES_API_INTERNAL_URL=https://fieldnotes-mu6tk563g-fieldgate.vercel.app/api/v1
-GOOGLE_REDIRECT_URI=https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1/auth/google/callback
+APP_URL=https://fieldnotes-snowy.vercel.app
+WEB_ORIGIN=https://fieldnotes-snowy.vercel.app
+NEXT_PUBLIC_API_URL=https://fieldnotes-snowy.vercel.app/api/v1
+FIELDNOTES_API_INTERNAL_URL=https://fieldnotes-api.vercel.app/api/v1
+GOOGLE_REDIRECT_URI=https://fieldnotes-snowy.vercel.app/api/v1/auth/google/callback
 ```
 
 Google Cloud Console values:
 
 ```text
 Authorized JavaScript origin:
-https://fieldnotes-llf15mfge-fieldgate.vercel.app
+https://fieldnotes-snowy.vercel.app
 
 Authorized redirect URI:
-https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1/auth/google/callback
+https://fieldnotes-snowy.vercel.app/api/v1/auth/google/callback
 ```
 
 Redeploy **both** projects after changing these settings. `NEXT_PUBLIC_API_URL` is embedded at Next.js build time, so changing it only at runtime does not update the web bundle.
@@ -83,10 +83,10 @@ Set these in Vercel → API project → Settings → Environment Variables:
 
 ```text
 NODE_ENV=production
-APP_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-WEB_ORIGIN=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-NEXT_PUBLIC_API_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1
-FIELDNOTES_API_INTERNAL_URL=https://fieldnotes-mu6tk563g-fieldgate.vercel.app/api/v1
+APP_URL=https://fieldnotes-snowy.vercel.app
+WEB_ORIGIN=https://fieldnotes-snowy.vercel.app
+NEXT_PUBLIC_API_URL=https://fieldnotes-snowy.vercel.app/api/v1
+FIELDNOTES_API_INTERNAL_URL=https://fieldnotes-api.vercel.app/api/v1
 DATABASE_URL=<Neon pooled connection string>
 MIGRATION_DATABASE_URL=<Neon direct connection string>
 DATABASE_POOL_MAX=1
@@ -98,7 +98,7 @@ ALLOW_PUBLIC_SIGNUP=true
 ALLOW_PASSWORD_SIGNUP=false
 GOOGLE_CLIENT_ID=<Google client ID>
 GOOGLE_CLIENT_SECRET=<Google client secret>
-GOOGLE_REDIRECT_URI=https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1/auth/google/callback
+GOOGLE_REDIRECT_URI=https://fieldnotes-snowy.vercel.app/api/v1/auth/google/callback
 S3_ENDPOINT=<Supabase S3 endpoint>
 S3_REGION=<Supabase S3 region>
 S3_BUCKET=fieldnotes
@@ -125,13 +125,13 @@ Set:
 
 ```text
 NODE_ENV=production
-SITE_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-NEXT_PUBLIC_SITE_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-APP_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-WEB_ORIGIN=https://fieldnotes-llf15mfge-fieldgate.vercel.app
-NEXT_PUBLIC_API_URL=https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1
-FIELDNOTES_API_INTERNAL_URL=https://fieldnotes-mu6tk563g-fieldgate.vercel.app/api/v1
-GOOGLE_REDIRECT_URI=https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1/auth/google/callback
+SITE_URL=https://fieldnotes-snowy.vercel.app
+NEXT_PUBLIC_SITE_URL=https://fieldnotes-snowy.vercel.app
+APP_URL=https://fieldnotes-snowy.vercel.app
+WEB_ORIGIN=https://fieldnotes-snowy.vercel.app
+NEXT_PUBLIC_API_URL=https://fieldnotes-snowy.vercel.app/api/v1
+FIELDNOTES_API_INTERNAL_URL=https://fieldnotes-api.vercel.app/api/v1
+GOOGLE_REDIRECT_URI=https://fieldnotes-snowy.vercel.app/api/v1/auth/google/callback
 ```
 
 Optional social URLs can be added as `NEXT_PUBLIC_SOCIAL_*_URL`. They are public values, not secrets. `FIELDNOTES_API_INTERNAL_URL` is for server-rendered Next.js requests; the browser uses the same-origin rewrite.
@@ -318,8 +318,8 @@ docker compose -f docker-compose.worker.yml config --quiet
 
 Then record each remote check separately:
 
-1. `GET https://fieldnotes-mu6tk563g-fieldgate.vercel.app/api/health` returns healthy database and Redis checks. The Vercel function is routed under `/api/*`; local Docker continues to use `/health`.
-2. `GET https://fieldnotes-llf15mfge-fieldgate.vercel.app/api/v1/public/sections` passes through the Vercel rewrite.
+1. `GET https://fieldnotes-api.vercel.app/api/health` returns healthy database and Redis checks. The Vercel function is routed under `/api/*`; local Docker continues to use `/health`.
+2. `GET https://fieldnotes-snowy.vercel.app/api/v1/public/sections` passes through the Vercel rewrite.
 3. Complete Google OAuth from the production web URL; verify callback, HTTP-only session cookie, `/studio` redirect, and authenticated `/auth/me`.
 4. With password signup still disabled, verify/reset a test account in a safe environment and confirm the new password signs in while its prior session is rejected.
 5. Run the local Supabase storage smoke test and confirm put/get/delete succeeded.
