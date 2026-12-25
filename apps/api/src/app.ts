@@ -73,14 +73,22 @@ app.get(["/health", "/api/health"], async (_request, response) => {
   } catch (error) {
     console.error("Database health check failed", error);
   }
+  let redisHealthTimer: NodeJS.Timeout | undefined;
   try {
-    await notifications.getJobCounts();
+    await Promise.race([
+      notifications.getJobCounts(),
+      new Promise<never>((_resolve, reject) => {
+        redisHealthTimer = setTimeout(() => reject(new Error("Redis health check timed out")), 12_000);
+      })
+    ]);
     redisHealthy = true;
   } catch (error) {
     console.error("Redis health check failed", error);
+  } finally {
+    if (redisHealthTimer) clearTimeout(redisHealthTimer);
   }
   const healthy = databaseHealthy && redisHealthy;
-  response.status(healthy ? 200 : 503).json({
+  response.status(databaseHealthy ? 200 : 503).json({
     status: healthy ? "healthy" : "degraded",
     services: { database: databaseHealthy, redis: redisHealthy }
   });

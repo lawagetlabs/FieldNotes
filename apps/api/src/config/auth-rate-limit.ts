@@ -6,8 +6,10 @@ import { HttpError } from "../middleware/errors";
 
 const redis = new Redis(env.REDIS_URL, {
   lazyConnect: true,
-  maxRetriesPerRequest: 1,
-  enableOfflineQueue: false
+  connectTimeout: 15_000,
+  enableReadyCheck: false,
+  maxRetriesPerRequest: 3,
+  retryStrategy: (attempt) => Math.min(attempt * 500, 5_000)
 });
 
 const incrementWithExpiry = `
