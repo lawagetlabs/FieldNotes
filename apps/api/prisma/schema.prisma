@@ -1,0 +1,355 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum MemberRole {
+  OWNER
+  EDITOR
+  CONTRIBUTOR
+  READER
+}
+
+enum SourceType {
+  ARTICLE
+  DOCUMENT
+  INTERVIEW
+  DATASET
+  MEDIA
+  OTHER
+}
+
+enum SourceStatus {
+  UNREVIEWED
+  REVIEWED
+  CORROBORATED
+  DISPUTED
+  SUPERSEDED
+}
+
+enum ArticleStatus {
+  DRAFT
+  SUBMITTED
+  IN_REVIEW
+  REVISION_REQUESTED
+  APPROVED
+  SCHEDULED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum EditorialSection {
+  NEWS_REPORTING
+  INVESTIGATIONS
+  TECHNOLOGY
+  ENGINEERING
+  RESEARCH_ANALYSIS
+  ENVIRONMENT_SOCIETY
+  OPINION_COMMENTARY
+}
+
+enum ArticleFormat {
+  ARTICLE
+  NEWS_REPORT
+  NEWS_ANALYSIS
+  INVESTIGATION
+  INVESTIGATIVE_SERIES
+  TECHNICAL_EXPLAINER
+  RESEARCH_REPORT
+  OPINION
+}
+
+enum SubmissionStatus {
+  SUBMITTED
+  IN_REVIEW
+  REVISION_REQUESTED
+  APPROVED
+  REJECTED
+  PUBLISHED
+}
+
+model User {
+  id             String              @id @default(uuid()) @db.Uuid
+  email          String              @unique
+  username       String              @unique
+  name           String
+  passwordHash   String?
+  googleSubject  String?             @unique
+  avatarUrl      String?
+  emailVerified  Boolean             @default(false)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  publications   PublicationMember[]
+  ownedPublications Publication[]    @relation("PublicationCreator")
+  investigations Investigation[]     @relation("InvestigationOwner")
+  investigationMemberships InvestigationMember[]
+  sources        Source[]            @relation("SourceCreator")
+  notes          ResearchNote[]      @relation("NoteAuthor")
+  timelineEntries TimelineEntry[]    @relation("TimelineAuthor")
+  articles       Article[]           @relation("ArticleAuthor")
+  versions       ArticleVersion[]    @relation("VersionAuthor")
+  comments       ReviewComment[]     @relation("CommentAuthor")
+  corrections    Correction[]        @relation("CorrectionAuthor")
+  uploads        SourceFile[]        @relation("FileUploader")
+}
+
+model Publication {
+  id               String              @id @default(uuid()) @db.Uuid
+  name             String
+  slug             String              @unique
+  description      String              @default("")
+  editorialPolicy  String              @default("")
+  createdById      String              @db.Uuid
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  createdBy        User                @relation("PublicationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  members          PublicationMember[]
+  articles         Article[]
+  submissions      Submission[]
+
+  @@index([createdById])
+}
+
+model PublicationMember {
+  publicationId String     @db.Uuid
+  userId        String     @db.Uuid
+  role          MemberRole @default(CONTRIBUTOR)
+  createdAt     DateTime   @default(now())
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([publicationId, userId])
+  @@index([userId, role])
+}
+
+model Investigation {
+  id          String                 @id @default(uuid()) @db.Uuid
+  ownerId     String                 @db.Uuid
+  titleCipher String
+  descriptionCipher String            @default("")
+  status      String                 @default("ACTIVE")
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  owner       User                   @relation("InvestigationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members     InvestigationMember[]
+  sourceLinks InvestigationSource[]
+  notes       ResearchNote[]
+  timeline    TimelineEntry[]
+  articles    Article[]
+
+  @@index([ownerId, updatedAt])
+}
+
+model InvestigationMember {
+  investigationId String        @db.Uuid
+  userId          String        @db.Uuid
+  role            MemberRole    @default(CONTRIBUTOR)
+  createdAt       DateTime      @default(now())
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([investigationId, userId])
+  @@index([userId])
+}
+
+model Source {
+  id                 String              @id @default(uuid()) @db.Uuid
+  createdById        String              @db.Uuid
+  titleCipher        String
+  type               SourceType          @default(OTHER)
+  status             SourceStatus        @default(UNREVIEWED)
+  originalUrlCipher  String              @default("")
+  publisherCipher    String              @default("")
+  authorNameCipher   String              @default("")
+  collectedAt        DateTime            @default(now())
+  publishedAt        DateTime?
+  descriptionCipher  String              @default("")
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  createdBy          User                @relation("SourceCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  investigations     InvestigationSource[]
+  articleReferences  ArticleSource[]
+  files              SourceFile[]
+
+  @@index([createdById, updatedAt])
+}
+
+model InvestigationSource {
+  investigationId String        @db.Uuid
+  sourceId        String        @db.Uuid
+  addedAt         DateTime      @default(now())
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  source          Source        @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@id([investigationId, sourceId])
+  @@index([sourceId])
+}
+
+model ResearchNote {
+  id                 String        @id @default(uuid()) @db.Uuid
+  investigationId    String        @db.Uuid
+  authorId           String        @db.Uuid
+  titleCipher        String
+  contentCipher      String
+  visibility         String        @default("PRIVATE")
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  investigation      Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  author             User          @relation("NoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([investigationId, updatedAt])
+}
+
+model TimelineEntry {
+  id              String        @id @default(uuid()) @db.Uuid
+  investigationId String        @db.Uuid
+  authorId        String        @db.Uuid
+  titleCipher     String
+  descriptionCipher String      @default("")
+  occurredAt      DateTime
+  datePrecision   String        @default("DAY")
+  createdAt       DateTime      @default(now())
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  author          User          @relation("TimelineAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([investigationId, occurredAt])
+}
+
+model Article {
+  id                 String           @id @default(uuid()) @db.Uuid
+  publicationId      String?          @db.Uuid
+  authorId           String           @db.Uuid
+  investigationId    String?          @db.Uuid
+  section            EditorialSection @default(NEWS_REPORTING)
+  format             ArticleFormat    @default(ARTICLE)
+  title              String           @default("Untitled investigation")
+  slug               String
+  subtitle           String            @default("")
+  excerpt            String            @default("")
+  bodyCipher         String            @default("")
+  status             ArticleStatus     @default(DRAFT)
+  publishedAt        DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  publication        Publication?      @relation(fields: [publicationId], references: [id], onDelete: SetNull)
+  author             User              @relation("ArticleAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  investigation      Investigation?    @relation(fields: [investigationId], references: [id], onDelete: SetNull)
+  versions           ArticleVersion[]
+  references         ArticleSource[]
+  topics             ArticleTopic[]
+  submissions        Submission[]
+  corrections        Correction[]
+
+  @@unique([publicationId, slug])
+  @@index([authorId, updatedAt])
+  @@index([status, publishedAt])
+  @@index([section, format, status, publishedAt])
+}
+
+model ArticleVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  articleId   String   @db.Uuid
+  authorId    String   @db.Uuid
+  title       String
+  subtitle    String
+  excerpt     String
+  bodyCipher  String
+  createdAt   DateTime @default(now())
+  article     Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  author      User     @relation("VersionAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([articleId, createdAt])
+}
+
+model ArticleSource {
+  articleId    String   @db.Uuid
+  sourceId     String   @db.Uuid
+  publicLabel  String   @default("")
+  publicNote   String   @default("")
+  publicUrl    String   @default("")
+  createdAt    DateTime @default(now())
+  article      Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  source       Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@id([articleId, sourceId])
+}
+
+model Topic {
+  id        String         @id @default(uuid()) @db.Uuid
+  name      String         @unique
+  slug      String         @unique
+  createdAt DateTime       @default(now())
+  articles  ArticleTopic[]
+}
+
+model ArticleTopic {
+  articleId String   @db.Uuid
+  topicId   String   @db.Uuid
+  createdAt DateTime @default(now())
+  article   Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  topic     Topic    @relation(fields: [topicId], references: [id], onDelete: Cascade)
+
+  @@id([articleId, topicId])
+  @@index([topicId, articleId])
+}
+
+model Submission {
+  id                String           @id @default(uuid()) @db.Uuid
+  articleId         String           @db.Uuid
+  publicationId     String           @db.Uuid
+  submittedById     String           @db.Uuid
+  assignedEditorId  String?          @db.Uuid
+  status            SubmissionStatus @default(SUBMITTED)
+  message           String            @default("")
+  submittedAt       DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  article           Article           @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  publication       Publication       @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  comments          ReviewComment[]
+
+  @@index([publicationId, status, submittedAt])
+}
+
+model ReviewComment {
+  id          String   @id @default(uuid()) @db.Uuid
+  submissionId String  @db.Uuid
+  authorId    String   @db.Uuid
+  content     String
+  createdAt   DateTime @default(now())
+  author      User     @relation("CommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  submission  Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId, createdAt])
+}
+
+model Correction {
+  id          String   @id @default(uuid()) @db.Uuid
+  articleId   String   @db.Uuid
+  authorId    String   @db.Uuid
+  category    String
+  description String
+  createdAt   DateTime @default(now())
+  article     Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  author      User     @relation("CorrectionAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([articleId, createdAt])
+}
+
+model SourceFile {
+  id           String   @id @default(uuid()) @db.Uuid
+  sourceId     String   @db.Uuid
+  uploaderId   String   @db.Uuid
+  storageKey   String   @unique
+  originalNameCipher String
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+  source       Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  uploader     User     @relation("FileUploader", fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([sourceId])
+}

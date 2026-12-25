@@ -1,0 +1,11 @@
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+      target: runtime
+    environment:
+      NODE_ENV: production
+      REDIS_URL: ${REDIS_URL:?Set REDIS_URL in the root .env file}
+      WORKER_HEARTBEAT_INTERVAL_MS: ${WORKER_HEARTBEAT_INTERVAL_MS:-30000}
+    restart: unless-stopped

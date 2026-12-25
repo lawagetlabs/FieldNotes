@@ -1,0 +1,30 @@
+{
+  "name": "fieldnotes",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/api",
+    "apps/web",
+    "apps/worker"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev:infra": "docker compose up -d postgres redis",
+    "dev": "concurrently -k -n api,web,worker -c green,blue,yellow \"npm run dev -w @fieldnotes/api\" \"npm run dev -w @fieldnotes/web\" \"npm run dev -w @fieldnotes/worker\"",
+    "build": "npm run build -w @fieldnotes/api && npm run build -w @fieldnotes/worker && npm run build -w @fieldnotes/web",
+    "typecheck": "npm run typecheck -w @fieldnotes/api && npm run typecheck -w @fieldnotes/worker && npm run typecheck -w @fieldnotes/web",
+    "test": "npm test -w @fieldnotes/api",
+    "db:generate": "npm run db:generate -w @fieldnotes/api",
+    "db:migrate": "npm run db:migrate -w @fieldnotes/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "overrides": {
+    "effect": "^3.22.1",
+    "mysql2": "^3.27.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

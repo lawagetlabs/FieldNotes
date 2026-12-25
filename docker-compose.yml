@@ -1,0 +1,119 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: fieldnotes
+      POSTGRES_USER: fieldnotes
+      POSTGRES_PASSWORD: fieldnotes_local
+    ports:
+      - "5432:5432"
+    volumes:
+      - fieldnotes-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fieldnotes -d fieldnotes"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - fieldnotes-redis:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: migration
+    environment:
+      DATABASE_URL: postgresql://fieldnotes:fieldnotes_local@postgres:5432/fieldnotes?schema=public
+      DATABASE_DIRECT_URL: ${DATABASE_DIRECT_URL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: runtime
+    environment:
+      NODE_ENV: production
+      API_PORT: 4000
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      DATABASE_URL: postgresql://fieldnotes:fieldnotes_local@postgres:5432/fieldnotes?schema=public
+      DATABASE_DIRECT_URL: ${DATABASE_DIRECT_URL:-}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?Run npm run setup first}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Run npm run setup first}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/api/v1/auth/google/callback}
+      STORAGE_CONNECTION_STRING: ${STORAGE_CONNECTION_STRING:-}
+      STORAGE_CONTAINER: ${STORAGE_CONTAINER:-private-sources}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      UPLOAD_DIR: ./uploads
+    ports:
+      - "4000:4000"
+    volumes:
+      - fieldnotes-uploads:/app/apps/api/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+      target: runtime
+    environment:
+      NODE_ENV: production
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+        NEXT_PUBLIC_SITE_URL: ${SITE_URL:-http://localhost:3000}
+        NEXT_PUBLIC_SOCIAL_LINKEDIN_URL: ${NEXT_PUBLIC_SOCIAL_LINKEDIN_URL:-}
+        NEXT_PUBLIC_SOCIAL_X_URL: ${NEXT_PUBLIC_SOCIAL_X_URL:-}
+        NEXT_PUBLIC_SOCIAL_INSTAGRAM_URL: ${NEXT_PUBLIC_SOCIAL_INSTAGRAM_URL:-}
+        NEXT_PUBLIC_SOCIAL_FACEBOOK_URL: ${NEXT_PUBLIC_SOCIAL_FACEBOOK_URL:-}
+        NEXT_PUBLIC_SOCIAL_YOUTUBE_URL: ${NEXT_PUBLIC_SOCIAL_YOUTUBE_URL:-}
+        NEXT_PUBLIC_SOCIAL_GITHUB_URL: ${NEXT_PUBLIC_SOCIAL_GITHUB_URL:-}
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      SITE_URL: ${SITE_URL:-http://localhost:3000}
+      FIELDNOTES_API_INTERNAL_URL: http://api:4000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  fieldnotes-postgres:
+  fieldnotes-redis:
+  fieldnotes-uploads:

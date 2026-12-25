@@ -1,0 +1,27 @@
+{
+  "name": "@fieldnotes/worker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch src/worker.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/worker.js",
+    "status": "node dist/status.js",
+    "queue:test": "node dist/queue-admin.js enqueue-test",
+    "queue:waiting": "node dist/queue-admin.js waiting",
+    "queue:failed": "node dist/queue-admin.js failed",
+    "queue:retry": "node dist/queue-admin.js retry",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "bullmq": "^6.9.1",
+    "dotenv": "^16.4.7",
+    "ioredis": "^6.2.0",
+    "pino": "^9.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

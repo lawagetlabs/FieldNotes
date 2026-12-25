@@ -1,0 +1,12 @@
+import { Queue } from "bullmq";
+import { env } from "./env";
+
+export const notifications = new Queue("fieldnotes-notifications", {
+  connection: { url: env.REDIS_URL, maxRetriesPerRequest: null },
+  defaultJobOptions: {
+    attempts: 5,
+    backoff: { type: "exponential", delay: 5_000 },
+    removeOnComplete: { age: 24 * 60 * 60, count: 1_000 },
+    removeOnFail: { age: 7 * 24 * 60 * 60, count: 500 }
+  }
+});
