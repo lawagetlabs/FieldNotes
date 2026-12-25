@@ -2,7 +2,7 @@ import { database } from "./config/database";
 import { env } from "./config/env";
 import { notifications } from "./config/queue";
 import { closeStorageConnections } from "./services/storage";
-import { app } from "./app";
+import app from "./app";
 
 const server = app.listen(env.API_PORT, () => {
   console.info(`FIELDNOTES API listening on port ${env.API_PORT}`);

@@ -12,6 +12,7 @@ export default function SignInPage() {
   const [createAccount, setCreateAccount] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [registrationSent, setRegistrationSent] = useState(false);
 
   useEffect(() => {
     setCreateAccount(new URLSearchParams(window.location.search).get("create") === "1");
@@ -21,6 +22,7 @@ export default function SignInPage() {
     event.preventDefault();
     setBusy(true);
     setError("");
+    setRegistrationSent(false);
     const form = new FormData(event.currentTarget);
     try {
       if (createAccount) {
@@ -33,6 +35,8 @@ export default function SignInPage() {
             password: form.get("password")
           })
         });
+        setRegistrationSent(true);
+        return;
       } else {
         await api("/auth/login", { method: "POST", body: JSON.stringify({ email: form.get("email"), password: form.get("password") }) });
       }
@@ -65,9 +69,11 @@ export default function SignInPage() {
             <label>Email address<input autoComplete="email" name="email" type="email" required placeholder="you@example.com" /></label>
             {createAccount && <label>Username <span className="optional-label">OPTIONAL</span><input autoComplete="username" name="username" minLength={3} maxLength={30} pattern="[A-Za-z0-9_-]+" placeholder="your-byline" /></label>}
             <label>Password<input autoComplete={createAccount ? "new-password" : "current-password"} name="password" type="password" required minLength={createAccount ? 12 : 1} maxLength={128} placeholder={createAccount ? "At least 12 characters" : "Your password"} /></label>
+            {registrationSent && <div className="notice" role="status">If the address can be registered, a verification email will be sent. Check your inbox, then <Link href="/verify-email">verify your email</Link>.</div>}
             {error && <div className="notice notice-error" role="alert">{error}</div>}
             <button className="button button-dark auth-submit" type="submit" disabled={busy}>{busy ? "One moment…" : createAccount ? "Create your account" : "Sign in"} <span>↗</span></button>
           </form>
+          {!createAccount && <p className="auth-toggle"><Link href="/forgot-password">Forgot your password?</Link> · <Link href="/verify-email">Resend verification email</Link></p>}
           <p className="auth-toggle">{createAccount ? "Already have an account?" : "New to Fieldnotes?"} <button onClick={() => { setCreateAccount(!createAccount); setError(""); }}>{createAccount ? "Sign in" : "Create an account"}</button></p>
           <p className="auth-terms">By continuing, you agree to use this space responsibly. Protect sensitive sources and only upload materials you are authorized to store.</p>
         </div>

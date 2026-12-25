@@ -4,13 +4,42 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { database } from "../config/database";
 import { env } from "../config/env";
+import { authRateLimit, consumeAuthRateLimit } from "../config/auth-rate-limit";
 import { authenticate, clearSession, issueSession } from "../middleware/authenticate";
 import { asyncHandler, HttpError } from "../middleware/errors";
+import { sendPasswordResetEmail, sendVerificationEmail } from "../services/auth-email";
+import { createAuthToken, hashAuthToken } from "../services/auth-tokens";
 import { resolveGoogleAccount } from "../services/google-identity";
 import { isPasswordSignupAllowed, isPublicSignupAllowed } from "../services/signup-policy";
 import { slugify } from "../services/slug";
 
-export const authRoutes = Router();
+export type AuthRouteDependencies = {
+  database: typeof database;
+  rateLimit: typeof authRateLimit;
+  consumeRateLimit: typeof consumeAuthRateLimit;
+  authenticate: typeof authenticate;
+  sendVerificationEmail: typeof sendVerificationEmail;
+  sendPasswordResetEmail: typeof sendPasswordResetEmail;
+};
+
+export function createAuthRoutes(overrides: Partial<AuthRouteDependencies> = {}) {
+const {
+  database: db,
+  rateLimit,
+  consumeRateLimit,
+  authenticate: authenticateMiddleware,
+  sendVerificationEmail: sendVerification,
+  sendPasswordResetEmail: sendPasswordReset
+} = {
+  database,
+  rateLimit: authRateLimit,
+  consumeRateLimit: consumeAuthRateLimit,
+  authenticate,
+  sendVerificationEmail,
+  sendPasswordResetEmail,
+  ...overrides
+};
+const routes = Router();
 const registration = z.object({
   email: z.string().email().max(254).transform((value) => value.toLowerCase()),
   name: z.string().trim().min(2).max(100),
@@ -18,51 +47,212 @@ const registration = z.object({
   password: z.string().min(12).max(128)
 });
 const login = z.object({ email: z.string().email().transform((value) => value.toLowerCase()), password: z.string().min(1).max(128) });
+const emailInput = z.object({ email: z.string().email().max(254).transform((value) => value.toLowerCase()) });
+const resetInput = z.object({ token: z.string().min(32).max(128), password: z.string().min(12).max(128) });
+const genericVerificationMessage = "If the address can be verified, a verification email will be sent.";
+const genericResetMessage = "If an account exists for that address, password reset instructions will be sent.";
 
-authRoutes.post("/register", asyncHandler(async (request, response) => {
-  if (!isPasswordSignupAllowed(env.NODE_ENV, env.ALLOW_PUBLIC_SIGNUP, env.ALLOW_PASSWORD_SIGNUP)) {
-    throw new HttpError(403, "Password registration is disabled");
+function safeErrorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
+    return error.code;
   }
-  const input = registration.parse(request.body);
-  const existing = await database.user.findUnique({ where: { email: input.email }, select: { id: true } });
-  if (existing) throw new HttpError(409, "An account with that email already exists");
+  return error instanceof Error ? error.name : "UnknownError";
+}
 
-  const baseUsername = slugify(input.username ?? input.email.split("@")[0]).replace(/-/g, "_").slice(0, 25);
-  let username = baseUsername.length >= 3 ? baseUsername : `user_${baseUsername}`;
-  for (let suffix = 1; await database.user.findUnique({ where: { username }, select: { id: true } }); suffix += 1) {
-    username = `${baseUsername.slice(0, 25 - String(suffix).length)}${suffix}`;
-  }
-
-  const user = await database.user.create({
-    data: {
-      email: input.email,
-      name: input.name,
-      username,
-      passwordHash: await bcrypt.hash(input.password, 12)
-    },
-    select: { id: true, email: true, name: true, username: true, avatarUrl: true }
+async function createVerificationToken(userId: string): Promise<string> {
+  const token = createAuthToken();
+  await db.$transaction(async (transaction) => {
+    await transaction.verificationToken.updateMany({
+      where: { userId, usedAt: null },
+      data: { usedAt: new Date() }
+    });
+    await transaction.verificationToken.create({
+      data: { userId, tokenHash: token.tokenHash, expiresAt: token.expiresAt }
+    });
   });
-  await issueSession(user.id, response);
-  response.status(201).json({ user });
-}));
+  return token.token;
+}
 
-authRoutes.post("/login", asyncHandler(async (request, response) => {
-  const input = login.parse(request.body);
-  const user = await database.user.findUnique({ where: { email: input.email } });
-  if (!user?.passwordHash || !(await bcrypt.compare(input.password, user.passwordHash))) {
-    throw new HttpError(401, "Email or password is incorrect");
+async function createPasswordResetToken(userId: string): Promise<string> {
+  const token = createAuthToken();
+  await db.$transaction(async (transaction) => {
+    await transaction.passwordResetToken.updateMany({
+      where: { userId, usedAt: null },
+      data: { usedAt: new Date() }
+    });
+    await transaction.passwordResetToken.create({
+      data: { userId, tokenHash: token.tokenHash, expiresAt: token.expiresAt }
+    });
+  });
+  return token.token;
+}
+
+routes.post(
+  "/register",
+  rateLimit("register", 5, 60 * 60, ["ip", "email"]),
+  asyncHandler(async (request, response) => {
+    if (!isPasswordSignupAllowed(env.NODE_ENV, env.ALLOW_PUBLIC_SIGNUP, env.ALLOW_PASSWORD_SIGNUP)) {
+      throw new HttpError(403, "Password registration is disabled");
+    }
+    const input = registration.parse(request.body);
+    const existing = await db.user.findUnique({ where: { email: input.email }, select: { id: true } });
+    if (existing) {
+      response.status(202).json({ message: genericVerificationMessage });
+      return;
+    }
+
+    const baseUsername = slugify(input.username ?? input.email.split("@")[0]).replace(/-/g, "_").slice(0, 25) || "journalist";
+    let username = baseUsername.length >= 3 ? baseUsername : `user_${baseUsername}`;
+    for (let suffix = 1; await db.user.findUnique({ where: { username }, select: { id: true } }); suffix += 1) {
+      username = `${baseUsername.slice(0, 25 - String(suffix).length)}${suffix}`;
+    }
+
+    const user = await db.user.create({
+      data: {
+        email: input.email,
+        name: input.name,
+        username,
+        passwordHash: await bcrypt.hash(input.password, 12),
+        emailVerified: false
+      },
+      select: { id: true, email: true, name: true }
+    });
+    const token = await createVerificationToken(user.id);
+    try {
+      await sendVerification(user.email, user.name, token);
+    } catch (error) {
+      request.log.error({ errorCode: safeErrorCode(error) }, "Verification email could not be sent");
+    }
+    response.status(202).json({ message: genericVerificationMessage });
+  })
+);
+
+routes.post(
+  "/login",
+  rateLimit("login", 10, 15 * 60, ["ip", "email"]),
+  asyncHandler(async (request, response) => {
+    const input = login.parse(request.body);
+    const user = await db.user.findUnique({ where: { email: input.email } });
+    if (!user?.passwordHash || !(await bcrypt.compare(input.password, user.passwordHash))) {
+      throw new HttpError(401, "Email or password is incorrect");
+    }
+    if (!user.emailVerified) throw new HttpError(403, "Please verify your email address before signing in.");
+    await issueSession(user.id, response, user.sessionVersion);
+    response.json({ user: { id: user.id, email: user.email, name: user.name, username: user.username, avatarUrl: user.avatarUrl } });
+  })
+);
+
+routes.get("/verify-email", asyncHandler(async (request, response) => {
+  if (typeof request.query.token !== "string" || request.query.token.length < 32 || request.query.token.length > 128) {
+    throw new HttpError(400, "Verification link is invalid or expired.");
   }
-  await issueSession(user.id, response);
-  response.json({ user: { id: user.id, email: user.email, name: user.name, username: user.username, avatarUrl: user.avatarUrl } });
+  const now = new Date();
+  const token = await db.verificationToken.findUnique({
+    where: { tokenHash: hashAuthToken(request.query.token) },
+    select: { id: true, userId: true, expiresAt: true, usedAt: true, user: { select: { email: true } } }
+  });
+  if (!token || token.usedAt || token.expiresAt <= now) throw new HttpError(400, "Verification link is invalid or expired.");
+  await consumeRateLimit("verify-email", "email", token.user.email, 10, 15 * 60);
+  await db.$transaction(async (transaction) => {
+    const consumed = await transaction.verificationToken.updateMany({
+      where: { id: token.id, usedAt: null, expiresAt: { gt: now } },
+      data: { usedAt: now }
+    });
+    if (consumed.count !== 1) throw new HttpError(400, "Verification link is invalid or expired.");
+    await transaction.user.update({ where: { id: token.userId }, data: { emailVerified: true } });
+    await transaction.verificationToken.updateMany({
+      where: { userId: token.userId, usedAt: null },
+      data: { usedAt: now }
+    });
+  });
+  response.json({ message: "Email verified. You can now sign in." });
 }));
 
-authRoutes.post("/logout", (_request, response) => {
+routes.post(
+  "/resend-verification",
+  rateLimit("resend-verification", 5, 60 * 60, ["ip", "email"]),
+  asyncHandler(async (request, response) => {
+    const { email } = emailInput.parse(request.body);
+    const user = await db.user.findUnique({
+      where: { email },
+      select: { id: true, email: true, name: true, emailVerified: true }
+    });
+    if (user && !user.emailVerified) {
+      const token = await createVerificationToken(user.id);
+      try {
+        await sendVerification(user.email, user.name, token);
+      } catch (error) {
+        request.log.error({ errorCode: safeErrorCode(error) }, "Verification email could not be sent");
+      }
+    }
+    response.json({ message: genericVerificationMessage });
+  })
+);
+
+routes.post(
+  "/request-password-reset",
+  rateLimit("request-password-reset", 10, 60 * 60, ["ip", "email"]),
+  asyncHandler(async (request, response) => {
+    const { email } = emailInput.parse(request.body);
+    const user = await db.user.findUnique({
+      where: { email },
+      select: { id: true, email: true, name: true, passwordHash: true }
+    });
+    if (user?.passwordHash) {
+      const token = await createPasswordResetToken(user.id);
+      try {
+        await sendPasswordReset(user.email, user.name, token);
+      } catch (error) {
+        request.log.error({ errorCode: safeErrorCode(error) }, "Password reset email could not be sent");
+      }
+    }
+    response.json({ message: genericResetMessage });
+  })
+);
+
+routes.post(
+  "/reset-password",
+  rateLimit("reset-password", 10, 15 * 60, ["ip"]),
+  asyncHandler(async (request, response) => {
+    const input = resetInput.parse(request.body);
+    const now = new Date();
+    const token = await db.passwordResetToken.findUnique({
+      where: { tokenHash: hashAuthToken(input.token) },
+      include: { user: { select: { email: true } } }
+    });
+    if (!token || token.usedAt || token.expiresAt <= now) throw new HttpError(400, "Password reset link is invalid or expired.");
+    await consumeRateLimit("reset-password", "email", token.user.email, 5, 15 * 60);
+    const passwordHash = await bcrypt.hash(input.password, 12);
+    await db.$transaction(async (transaction) => {
+      const consumed = await transaction.passwordResetToken.updateMany({
+        where: { id: token.id, usedAt: null, expiresAt: { gt: now } },
+        data: { usedAt: now }
+      });
+      if (consumed.count !== 1) throw new HttpError(400, "Password reset link is invalid or expired.");
+      await transaction.user.update({
+        where: { id: token.userId },
+        data: { passwordHash, sessionVersion: { increment: 1 } }
+      });
+      await transaction.passwordResetToken.updateMany({
+        where: { userId: token.userId, usedAt: null },
+        data: { usedAt: now }
+      });
+      await transaction.verificationToken.updateMany({
+        where: { userId: token.userId, usedAt: null },
+        data: { usedAt: now }
+      });
+    });
+    response.json({ message: "Password updated. Please sign in with your new password." });
+  })
+);
+
+routes.post("/logout", (_request, response) => {
   clearSession(response);
   response.status(204).end();
 });
 
-authRoutes.get("/me", authenticate, asyncHandler(async (request, response) => {
-  const user = await database.user.findUnique({
+routes.get("/me", authenticateMiddleware, asyncHandler(async (request, response) => {
+  const user = await db.user.findUnique({
     where: { id: request.userId },
     select: { id: true, email: true, name: true, username: true, avatarUrl: true }
   });
@@ -70,7 +260,7 @@ authRoutes.get("/me", authenticate, asyncHandler(async (request, response) => {
   response.json({ user });
 }));
 
-authRoutes.get("/google", (_request, response) => {
+routes.get("/google", (_request, response) => {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) throw new HttpError(503, "Google sign-in is not configured");
   const state = randomBytes(24).toString("hex");
   response.cookie("fieldnotes_oauth_state", state, {
@@ -92,7 +282,7 @@ authRoutes.get("/google", (_request, response) => {
   response.redirect(url.toString());
 });
 
-authRoutes.get("/google/callback", asyncHandler(async (request, response) => {
+routes.get("/google/callback", asyncHandler(async (request, response) => {
   const expected = request.cookies?.fieldnotes_oauth_state;
   const received = typeof request.query.state === "string" ? request.query.state : "";
   if (!expected || !received || expected.length !== received.length ||
@@ -123,10 +313,10 @@ authRoutes.get("/google/callback", asyncHandler(async (request, response) => {
   const profile = await profileResponse.json() as { sub?: string; email?: string; name?: string; picture?: string; email_verified?: boolean };
   if (!profile.sub || !profile.email || !profile.email_verified) throw new HttpError(401, "A verified Google email is required");
 
-  const accountBySubject = await database.user.findUnique({ where: { googleSubject: profile.sub } });
+  const accountBySubject = await db.user.findUnique({ where: { googleSubject: profile.sub } });
   const accountByEmail = accountBySubject
     ? null
-    : await database.user.findUnique({ where: { email: profile.email.toLowerCase() } });
+    : await db.user.findUnique({ where: { email: profile.email.toLowerCase() } });
   let user = resolveGoogleAccount(accountBySubject, accountByEmail);
   if (!user) {
     if (!isPublicSignupAllowed(env.NODE_ENV, env.ALLOW_PUBLIC_SIGNUP)) {
@@ -134,10 +324,10 @@ authRoutes.get("/google/callback", asyncHandler(async (request, response) => {
     }
     const base = slugify(profile.email.split("@")[0]).replace(/-/g, "_").slice(0, 25) || "journalist";
     let username = base;
-    for (let suffix = 1; await database.user.findUnique({ where: { username }, select: { id: true } }); suffix += 1) {
+    for (let suffix = 1; await db.user.findUnique({ where: { username }, select: { id: true } }); suffix += 1) {
       username = `${base.slice(0, 25 - String(suffix).length)}${suffix}`;
     }
-    user = await database.user.create({
+    user = await db.user.create({
       data: {
         email: profile.email.toLowerCase(),
         name: profile.name || profile.email.split("@")[0],
@@ -152,3 +342,7 @@ authRoutes.get("/google/callback", asyncHandler(async (request, response) => {
   await issueSession(user.id, response);
   response.redirect(new URL("/studio", env.WEB_ORIGIN).toString());
 }));
+return routes;
+}
+
+export const authRoutes = createAuthRoutes();

@@ -2,7 +2,11 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client";
 import { env } from "./env";
 
-export const database = new PrismaClient({
-  adapter: new PrismaPg({ connectionString: env.DATABASE_URL, max: env.DATABASE_POOL_MAX }),
-  log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"]
-});
+export function createDatabase(connectionString: string, max = env.DATABASE_POOL_MAX): PrismaClient {
+  return new PrismaClient({
+    adapter: new PrismaPg({ connectionString, max }),
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"]
+  });
+}
+
+export const database = createDatabase(env.DATABASE_URL);

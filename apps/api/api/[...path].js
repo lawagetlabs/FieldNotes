@@ -1,1 +1,1 @@
-module.exports = require("../dist/app").app;
+module.exports = require("../dist/app").default;

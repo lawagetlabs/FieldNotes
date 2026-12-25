@@ -92,13 +92,13 @@ Set these values in `.env`:
 | `GOOGLE_REDIRECT_URI` | `https://<actual-host>/api/v1/auth/google/callback`; update after the Tunnel hostname is known |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Leave empty until OCI storage is configured in step 8 |
 | `ALLOW_PUBLIC_SIGNUP` | `false` by default; see the signup safety note below |
-| `ALLOW_PASSWORD_SIGNUP` | Keep `false`. Password registration/reset and email verification are not implemented. |
+| `ALLOW_PASSWORD_SIGNUP` | Keep `false` until the isolated auth flow tests and live SMTP test pass. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Leave blank for the temporary Quick Tunnel; only required for a named Tunnel |
-| `SMTP_*` | Placeholders only. The app does not currently send email. |
+| `SMTP_*` | Brevo SMTP host, port, login, key, and verified sender for verification/reset email. |
 
 The local URLs shown in `.env.example` are not production URLs. Replace them as above before starting Compose. The `.env` file is ignored by Git; verify with `git status --short` before any commit.
 
-**Signup limitation:** production blocks new accounts by default. An operator can deliberately enable only Google-verified new accounts with `ALLOW_PUBLIC_SIGNUP=true` while leaving `ALLOW_PASSWORD_SIGNUP=false`; users must then use Google sign-in. Do not enable password signup until email verification and password recovery exist and are tested. Existing password accounts have no in-app password reset.
+**Signup limitation:** production blocks new accounts by default. Password signup requires both `ALLOW_PUBLIC_SIGNUP=true` and `ALLOW_PASSWORD_SIGNUP=true`. Keep password signup disabled until the isolated auth flow tests pass and a live SMTP smoke email is received. Existing passwords are hashed with bcrypt; resets invalidate existing sessions.
 
 ## 5. PostgreSQL, Redis, migrations, and deployment
 

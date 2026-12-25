@@ -152,6 +152,7 @@ button { color: inherit; }
 .closing-cta h2 em { color: #748272; }
 
 .auth-page { min-height: calc(100vh - 78px); display: grid; grid-template-columns: .9fr 1.1fr; }
+.auth-page-simple .auth-form-side { grid-column: 1 / -1; }
 .auth-aside { min-height: 700px; position: relative; padding: 41px 7vw; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: var(--green); color: #eff1e8; }
 .auth-aside::after { content: ""; position: absolute; width: 400px; height: 400px; right: -150px; bottom: 40px; border: 1px solid #d3ed823c; border-radius: 50%; box-shadow: 0 0 0 35px #d3ed8210, 0 0 0 75px #d3ed820a; }
 .auth-wordmark { position: relative; z-index: 1; font-size: 12px; font-weight: 700; letter-spacing: .14em; }
